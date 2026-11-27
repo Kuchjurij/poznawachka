@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>System Monitor</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            -webkit-touch-callout: none;
+            -webkit-user-select: none;
+            user-select: none;
+        }
+        body, html {
+            width: 100%;
+            height: 100%;
+            background-color: #000000;
+            color: #111111;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            cursor: pointer;
+        }
+
+        /* Экран маскировки (выключенного телефона) */
+        #screen {
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            position: relative;
+        }
+
+        /* Скрытая цифра ответа (еле видна на OLED под углом) */
+        #answer-display {
+            font-size: 38vw;
+            font-weight: 200;
+            color: #0c0c0c; /* Еле заметный оттенок на абсолютно черном (#000) */
+            line-height: 1;
+            letter-spacing: -5px;
+            transition: color 0.3s ease;
+        }
+
+        /* Статус бар внизу (для отладки/активации) */
+        #status-bar {
+            position: absolute;
+            bottom: 30px;
+            font-size: 10px;
+            color: #222222;
+            letter-spacing: 1px;
+            text-transform: uppercase;
+        }
+
+        /* Панель настроек (скрытая, открывается тройным тапом) */
+        #control-panel {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.95);
+            color: #00ff66;
+            padding: 30px;
+            display: none;
+            flex-direction: column;
+            justify-content: flex-start;
+            font-family: monospace;
+            z-index: 10;
+            overflow-y: auto;
+        }
+
+        #control-panel h2 {
+            font-size: 18px;
+            margin-bottom: 15px;
+            color: #fff;
+        }
+
+        .log-box {
+            flex: 1;
+            background: #111;
+            border: 1px solid #333;
+            padding: 10px;
+            font-size: 12px;
+            overflow-y: auto;
+            margin-bottom: 15px;
+            border-radius: 4px;
+        }
+
+        .btn {
+            background: #00ff66;
+            color: #000;
+            border: none;
+            padding: 12px;
+            font-weight: bold;
+            font-size: 14px;
+            border-radius: 4px;
+            margin-bottom: 10px;
+            cursor: pointer;
+        }
+
+        .btn-secondary {
+            background: #333;
+            color: #fff;
+        }
+
+        input[type="text"] {
+            width: 100%;
+            padding: 10px;
+            background: #111;
+            border: 1px solid #444;
+            color: #fff;
+            margin-bottom: 10px;
+            border-radius: 4px;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="screen" onclick="handleTap()">
+        <div id="answer-display">-</div>
+        <div id="status-bar">System Standby</div>
+    </div>
+
+    <div id="control-panel">
+        <h2>System Diagnostics & Config</h2>
+        <button class="btn" id="mic-btn" onclick="toggleListening()">Включить прослушивание</button>
+        <div style="margin-bottom: 10px; font-size: 12px; color: #888;">Распознанный текст:</div>
+        <div class="log-box" id="transcript-log">Ожидание речи...</div>
+
+        <div style="margin-bottom: 10px; font-size: 12px; color: #888;">Тестовый ввод вопроса:</div>
+        <input type="text" id="manual-input" placeholder="Введите вопрос или пример (например: 2 + 2 или вариант 3)...">
+        <button class="btn btn-secondary" onclick="processManualInput()">Проверить вопрос</button>
+
+        <button class="btn btn-secondary" style="margin-top: auto;" onclick="hidePanel()">Закрыть панель (Вернуть маскировку)</button>
+    </div>
+
+    <script>
+        let recognition = null;
+        let isListening = false;
+        let tapCount = 0;
+        let tapTimer = null;
+
+        // Инициализация распознавания речи (Web Speech API)
+        function initSpeechRecognition() {
+            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+            if (!SpeechRecognition) {
+                alert('Ваш браузер не поддерживает распознавание речи. Используйте Safari на iOS 14.5+');
+                return;
+            }
+
+            recognition = new SpeechRecognition();
+            recognition.lang = 'ru-RU';
+            recognition.continuous = true;
+            recognition.interimResults = false;
+
+            recognition.onresult = function(event) {
+                const last = event.results.length - 1;
+                const text = event.results[last][0].transcript.trim();
+                document.getElementById('transcript-log').innerText += "\n> " + text;
+                analyzeAndSolve(text);
+            };
+
+            recognition.onerror = function(event) {
+                console.error('Speech recognition error', event.error);
+                if (isListening && event.error !== 'not-allowed') {
+                    setTimeout(() => { try { recognition.start(); } catch(e){} }, 1000);
+                }
+            };
+
+            recognition.onend = function() {
+                if (isListening) {
+                    try { recognition.start(); } catch(e) {}
+                }
+            };
+        }
+
+        function toggleListening() {
+            if (!recognition) initSpeechRecognition();
+            const btn = document.getElementById('mic-btn');
+
+            if (!isListening) {
+                try {
+                    recognition.start();
+                    isListening = true;
+                    btn.innerText = 'Остановить прослушивание';
+                    btn.style.background = '#ff3333';
+                    document.getElementById('status-bar').innerText = 'Secure Link Active';
+                } catch(e) {
+                    console.error(e);
+                }
+            } else {
+                isListening = false;
+                recognition.stop();
+                btn.innerText = 'Включить прослушивание';
+                btn.style.background = '#00ff66';
+                document.getElementById('status-bar').innerText = 'System Standby';
+            }
+        }
+
+        // Интеллектуальный анализатор вопросов и поиск ответа
+        function analyzeAndSolve(query) {
+            query = query.toLowerCase();
+            let resultNumber = null;
+
+            // 1. Поиск прямых указаний вариантов (например: "вариант три", "ответ два", "номер один")
+            const wordToNum = { 'один': 1, 'первый': 1, 'два': 2, 'второй': 2, 'три': 3, 'третий': 3, 'четыре': 4, 'четвертый': 4, 'пять': 5, 'пятый': 5 };
+            for (let word in wordToNum) {
+                if (query.includes(word)) {
+                    resultNumber = wordToNum[word];
+                }
+            }
+
+            // 2. Поиск цифр в вопросе
+            const digits = query.match(/\d+/g);
+
+            // 3. Простейший калькулятор / решение математических задач на слух
+            if (query.includes('плюс') || query.includes('+')) {
+                if (digits && digits.length >= 2) {
+                    resultNumber = parseInt(digits[0]) + parseInt(digits[1]);
+                }
+            } else if (query.includes('минус') || query.includes('-')) {
+                if (digits && digits.length >= 2) {
+                    resultNumber = parseInt(digits[0]) - parseInt(digits[1]);
+                }
+            } else if (query.includes('умножить') || query.includes('на')) {
+                if (digits && digits.length >= 2) {
+                    resultNumber = parseInt(digits[0]) * parseInt(digits[1]);
+                }
+            }
+
+            // Если найдено числовой ответ — выводим его
+            if (resultNumber !== null) {
+                showAnswer(resultNumber);
+            }
+        }
+
+        function showAnswer(num) {
+            const display = document.getElementById('answer-display');
+            display.innerText = num;
+
+            // Автоматически скрываем (возвращаем к незаметному состоянию) через 10 секунд
+            setTimeout(() => {
+                display.innerText = '-';
+            }, 10000);
+        }
+
+        function processManualInput() {
+            const val = document.getElementById('manual-input').value;
+            analyzeAndSolve(val);
+            document.getElementById('transcript-log').innerText += "\n[Ручной ввод] " + val;
+            document.getElementById('manual-input').value = '';
+        }
+
+        // Секретный жест: Тройной тап по черному экрану открывает панель управления
+        function handleTap() {
+            tapCount++;
+            if (tapCount === 1) {
+                tapTimer = setTimeout(() => {
+                    tapCount = 0;
+                }, 400);
+            } else if (tapCount === 3) {
+                clearTimeout(tapTimer);
+                tapCount = 0;
+                document.getElementById('control-panel').style.display = 'flex';
+            }
+        }
+
+        function hidePanel() {
+            document.getElementById('control-panel').style.display = 'none';
+        }
+
+        window.onload = function() {
+            initSpeechRecognition();
+        };
+    </script>
+</body>
+</html>
